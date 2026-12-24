@@ -14,8 +14,15 @@ spec:
     spec:
       containers:
         - name: client
-          image: iamrishupatel/client
-          imagePullPolicy: IfNotPresent
+          image: ghcr.io/saddamkusheldigi-cpu/client:latest
+          imagePullPolicy: Always
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "25m"
+            limits:
+              memory: "64Mi"
+              cpu: "100m"
 
 ---
 apiVersion: v1
@@ -28,5 +35,5 @@ spec:
   ports:
     - name: client
       protocol: TCP
-      port: 3000
-      targetPort: 3000
+      port: 80
+      targetPort: 80

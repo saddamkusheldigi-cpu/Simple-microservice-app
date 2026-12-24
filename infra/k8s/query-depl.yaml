@@ -14,8 +14,18 @@ spec:
     spec:
       containers:
         - name: query
-          image: iamrishupatel/query
-          imagePullPolicy: IfNotPresent
+          image: ghcr.io/saddamkusheldigi-cpu/query:latest
+          imagePullPolicy: Always
+          env:
+            - name: NODE_OPTIONS
+              value: "--max-old-space-size=96"
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "200m"
 
 ---
 apiVersion: v1

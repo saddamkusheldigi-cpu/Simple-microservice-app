@@ -1,15 +1,11 @@
-FROM node:14-alpine
+FROM node:18-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm install --legacy-peer-deps
+COPY . .
+RUN npm run build
 
-# Add the following lines
-ENV CI=true
-ENV WDS_SOCKET_PORT=0
-
-
-WORKDIR /usr/app/client
-
-COPY ./package.json ./
-RUN npm install
-
-COPY ./ ./
-
-CMD [ "npm" ,"start" ]
+FROM nginx:alpine
+COPY --from=builder /app/build /usr/share/nginx/html
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
