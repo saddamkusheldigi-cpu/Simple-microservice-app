@@ -1,4 +1,4 @@
-name: Build on Cloud and Deploy via SSH to Kind
+name: 4-Stage Microservices CI/CD to Kind
 
 on:
   push:
@@ -9,15 +9,45 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
-  build-and-push:
+  # STAGE 1: Build all 6 Docker images
+  build:
+    name: 1. Build 6 Images
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Build All 6 Microservices & Save Tar
+        run: |
+          mkdir -p images
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          for service in client comments event-bus moderation posts query; do
+            IMAGE_NAME="${{ env.REGISTRY }}/$OWNER/$service:latest"
+            docker build -t $IMAGE_NAME ./$service
+            docker save $IMAGE_NAME -o images/$service.tar
+          done
+
+      - name: Upload Built Images to Stage 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-images
+          path: images/*.tar
+          retention-days: 1
+
+  # STAGE 2: Push all 6 packages to GHCR
+  push-ghcr:
+    name: 2. Push 6 Packages to GHCR
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - name: Download Built Images
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-images
+          path: images
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -26,33 +56,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and Push All 6 Microservices
+      - name: Load and Push 6 Packages to GHCR
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           for service in client comments event-bus moderation posts query; do
-            IMAGE_NAME="${{ env.REGISTRY }}/$OWNER/$service:latest"
-            docker build -t $IMAGE_NAME ./$service
-            docker push $IMAGE_NAME
+            docker load -i images/$service.tar
+            docker push "${{ env.REGISTRY }}/$OWNER/$service:latest"
           done
 
-  deploy-to-ec2:
-    needs: build-and-push
+  # STAGE 3: Pull on EC2 and load into Kind cluster
+  load-kind:
+    name: 3. Load Images into Kind
+    needs: push-ghcr
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout Manifests
-        uses: actions/checkout@v4
-
-      - name: Copy Kubernetes Manifests to EC2
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          source: "infra/k8s/*"
-          target: "/home/ubuntu/app/"
-
-      - name: Pull Images, Load into Kind, and Deploy via SSH
+      - name: Pull from GHCR & Load into Kind on EC2
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.EC2_HOST }}
@@ -67,6 +85,32 @@ jobs:
               kind load docker-image $IMAGE_NAME --name microservices-cluster
             done
             docker image prune -f
+
+  # STAGE 4: Apply Kubernetes manifests and restart pods
+  deploy:
+    name: 4. Deploy to Kubernetes
+    needs: load-kind
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Manifests
+        uses: actions/checkout@v4
+
+      - name: Copy Kubernetes Manifests to EC2
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: "infra/k8s/*"
+          target: "/home/ubuntu/app/"
+
+      - name: Apply Manifests & Rollout Restart
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
             kubectl apply -f /home/ubuntu/app/infra/k8s/
             kubectl rollout restart deployment
             kubectl get pods
