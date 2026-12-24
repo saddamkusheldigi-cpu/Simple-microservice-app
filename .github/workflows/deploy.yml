@@ -1,76 +1,74 @@
-name: 4-Stage Microservices CI/CD to Kind
+name: Microservices CI/CD Pipeline
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
 
 env:
   REGISTRY: ghcr.io
 
 jobs:
-  # STAGE 1: Build all 6 Docker images
-  build:
-    name: 1. Build 6 Images
+  docker-build:
+    name: Build & Push (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client
+            context: ./client
+            dockerfile: ./client/Dockerfile
+          - name: comments
+            context: ./comments
+            dockerfile: ./comments/Dockerfile
+          - name: event-bus
+            context: ./event-bus
+            dockerfile: ./event-bus/Dockerfile
+          - name: moderation
+            context: ./moderation
+            dockerfile: ./moderation/Dockerfile
+          - name: posts
+            context: ./posts
+            dockerfile: ./posts/Dockerfile
+          - name: query
+            context: ./query
+            dockerfile: ./query/Dockerfile
+
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Build All 6 Microservices & Save Tar
-        run: |
-          mkdir -p images
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          for service in client comments event-bus moderation posts query; do
-            IMAGE_NAME="${{ env.REGISTRY }}/$OWNER/$service:latest"
-            docker build -t $IMAGE_NAME ./$service
-            docker save $IMAGE_NAME -o images/$service.tar
-          done
-
-      - name: Upload Built Images to Stage 2
-        uses: actions/upload-artifact@v4
-        with:
-          name: docker-images
-          path: images/*.tar
-          retention-days: 1
-
-  # STAGE 2: Push all 6 packages to GHCR
-  push-ghcr:
-    name: 2. Push 6 Packages to GHCR
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Download Built Images
-        uses: actions/download-artifact@v4
-        with:
-          name: docker-images
-          path: images
-
       - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Load and Push 6 Packages to GHCR
+      - name: Build and Push ${{ matrix.name }}
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          for service in client comments event-bus moderation posts query; do
-            docker load -i images/$service.tar
-            docker push "${{ env.REGISTRY }}/$OWNER/$service:latest"
-          done
+          IMAGE_NAME="${{ env.REGISTRY }}/$OWNER/${{ matrix.name }}:latest"
+          docker build --provenance=false -f ${{ matrix.dockerfile }} -t $IMAGE_NAME ${{ matrix.context }}
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            docker push $IMAGE_NAME
+          fi
 
-  # STAGE 3: Pull on EC2 and load into Kind cluster
   load-kind:
-    name: 3. Load Images into Kind
-    needs: push-ghcr
+    name: Load Images into Kind (EC2)
+    needs: [docker-build]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Pull from GHCR & Load into Kind on EC2
+      - name: Pull from GHCR & Load into Kind
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.EC2_HOST }}
@@ -86,10 +84,10 @@ jobs:
             done
             docker image prune -f
 
-  # STAGE 4: Apply Kubernetes manifests and restart pods
   deploy:
-    name: 4. Deploy to Kubernetes
-    needs: load-kind
+    name: Deploy to Kubernetes
+    needs: [load-kind]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Manifests
