@@ -108,7 +108,7 @@ jobs:
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            export PATH=$PATH:/usr/local/bin
+            export PATH=$PATH:/usr/local/bin:/snap/bin
             OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin
             for service in client comments event-bus moderation posts query; do
@@ -118,7 +118,7 @@ jobs:
             done
             docker image prune -f
 
-  # STAGE 4: Ensure Kind/Kubectl exist on EC2, Apply Manifests & Restart Pods
+  # STAGE 4: Apply Kubernetes manifests on EC2
   deploy:
     name: Deploy to Kubernetes
     needs: [load-kind]
@@ -137,74 +137,15 @@ jobs:
           source: "infra/k8s/*"
           target: "/home/ubuntu/app/"
 
-      - name: Setup Cluster (if missing) & Deploy Manifests
+      - name: Apply Manifests & Verify Pods
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            export PATH=$PATH:/usr/local/bin
-
-            # 1. Ensure 4GB Swap exists
-            if [ ! -f /swapfile ]; then
-              sudo fallocate -l 4G /swapfile
-              sudo chmod 600 /swapfile
-              sudo mkswap /swapfile
-              sudo swapon /swapfile
-              echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-            fi
-
-            # 2. Install kubectl if missing
-            if ! command -v kubectl &> /dev/null; then
-              curl -LO "https://k8s.io"
-              sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
-              rm -f kubectl
-            fi
-
-            # 3. Install kind if missing
-            if ! command -v kind &> /dev/null; then
-              curl -Lo ./kind "https://k8s.io"
-              chmod +x ./kind
-              sudo mv ./kind /usr/local/bin/kind
-            fi
-
-            # 4. Create Kind cluster if not running
-            if ! sudo kind get clusters | grep -q "microservices-cluster"; then
-              cat <<EOF > /home/ubuntu/kind-config.yaml
-            kind: Cluster
-            apiVersion: kind.x-k8s.io/v1alpha4
-            nodes:
-            - role: control-plane
-              kubeadmConfigPatches:
-              - |
-                kind: InitConfiguration
-                nodeRegistration:
-                  kubeletExtraArgs:
-                    node-labels: "ingress-ready=true"
-              extraPortMappings:
-              - containerPort: 80
-                hostPort: 80
-                protocol: TCP
-              - containerPort: 443
-                hostPort: 443
-                protocol: TCP
-            EOF
-              sudo kind create cluster --name microservices-cluster --config /home/ubuntu/kind-config.yaml
-            fi
-
-            # 5. Setup kubeconfig & load images into Kind
-            mkdir -p $HOME/.kube
-            sudo kind get kubeconfig --name microservices-cluster > $HOME/.kube/config
-            sudo chown $(id -u):$(id -g) $HOME/.kube/config
-
-            OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-            for service in client comments event-bus moderation posts query; do
-              sudo kind load docker-image "ghcr.io/$OWNER/$service:latest" --name microservices-cluster
-            done
-
-            # 6. Install NGINX Ingress & Deploy App
-            kubectl apply -f "https://githubusercontent.com"
+            export PATH=$PATH:/usr/local/bin:/snap/bin
+            kubectl delete pod -l app=client --ignore-not-found=true
             kubectl apply -f /home/ubuntu/app/infra/k8s/
-            kubectl rollout restart deployment
+            sleep 10
             kubectl get pods
